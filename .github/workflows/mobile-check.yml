@@ -1,0 +1,62 @@
+name: Quick Tunnel mobile test
+
+on: [workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  mobile-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Check out the test
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Start and verify the test over public HTTPS
+        shell: bash
+        run: |
+          set -euo pipefail
+          workdir="$RUNNER_TEMP/quick-tunnel-mobile-check"
+          mkdir "$workdir"
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+            --output "$workdir/cloudflared" \
+            https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-amd64
+          printf '%s  %s\n' \
+            '56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf' \
+            "$workdir/cloudflared" | sha256sum --check --status
+          chmod 700 "$workdir/cloudflared"
+          nohup python3 -u quick-tunnel-check.py "$workdir/cloudflared" "$workdir/session" \
+            --minutes 33 > "$workdir/run.log" 2>&1 < /dev/null &
+          server_pid=$!
+          for attempt in {1..50}; do
+            if [[ -s "$workdir/session/url.txt" ]]; then
+              date -u -d '+30 minutes' '+%Y-%m-%dT%H:%M:%SZ' > "$workdir/session/until.txt"
+              exit 0
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          cat "$workdir/run.log"
+          if [[ -f "$workdir/session/cloudflared.log" ]]; then
+            tail -n 14 "$workdir/session/cloudflared.log"
+          fi
+          exit 1
+
+      - name: Publish the verified link for this run
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-link
+          path: |
+            ${{ runner.temp }}/quick-tunnel-mobile-check/session/url.txt
+            ${{ runner.temp }}/quick-tunnel-mobile-check/session/until.txt
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Keep the test available for 30 minutes
+        run: sleep 1800
+
